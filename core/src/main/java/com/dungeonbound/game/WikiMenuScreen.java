@@ -242,11 +242,7 @@ public class WikiMenuScreen implements Screen {
             return;
         }
         AudioManager.getInstance().playWikiCardSelect();
-<<<<<<< HEAD
-        goTo(new LoreScreen(game, idx));
-=======
         goTo(new LoreScreen(game, idx, onExit));
->>>>>>> ff6861f90e1af03bb7644a071422631a70357c85
     }
 
     /** TEST ONLY: i-unlock ang card at palitan agad ang itsura (hindi na kailangan mag-reload). */
@@ -259,16 +255,12 @@ public class WikiMenuScreen implements Screen {
 
     private void exitToMenu() {
         AudioManager.getInstance().playBtnDeselect();
-<<<<<<< HEAD
-        goTo(new StartMenuScreen(game));
-=======
         if (onExit != null) {
             onExit.run();
             Gdx.app.postRunnable(this::dispose);
         } else {
             goTo(new StartMenuScreen(game));
         }
->>>>>>> ff6861f90e1af03bb7644a071422631a70357c85
     }
 
     private void goTo(Screen next) {
