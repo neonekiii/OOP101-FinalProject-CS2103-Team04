@@ -62,13 +62,14 @@ public class GameScreen implements Screen {
     private static final float[] BOSS_DAMAGE = {10f, 12f, 15f, 13f};          // damage to the player per hit
     private static final float[] BOSS_SIZE = {56f, 92f, 118f, 96f};           // drawn size in pixels
     private static final float[] BOSS_REACH = {40f, 54f, 62f, 56f};           // how close a boss must be to hit
-    private static final float[] BOSS_SPEED = {1.15f, 1.0f, 0.9f, 1.3f};     // 1 = normal enemy speed
+    private static final float[] BOSS_SPEED = {1.15f, 1.0f, 1.85f, 1.65f};    // 1 = normal enemy speed; the giants need a longer stride
     private static final float BOSS_HEAL = 40f;                               // HP given back when a boss falls
 
     // ---- small creatures (head only). They wake up when the player comes near their spot ----
     private static final String[] SMALL_KEYS = {"balbal", "berberoka", "amalanhig"};
     private static final float SMALL_TRIGGER = 150f;                          // wake-up distance in pixels
     private static final int WITH_BOSS_STAGE = 1;                             // Manananggal brings his own small creatures
+    private static final int TIKBALANG_STAGE = 3;                             // Tikbalang brings his too, or the room looks empty
     /** {tileX, tileY, type (index in SMALL_KEYS), room}; room -1 = upper hall, 0..3 = room of that boss stage. */
     private static final int[][] SMALL_SPAWNS = {
         {31, 10, 2, -1}, {34, 9, 0, -1}, {37, 11, 1, -1},      // upper hall
@@ -79,6 +80,8 @@ public class GameScreen implements Screen {
     };
 
     // ---- roaming small creatures: scattered around the map from the start, each one moves in its own way ----
+    private static final float SMALL_BODY = 2.5f;                          // round feet; a wider circle overlaps wall sides and jams narrow paths
+    private static final float PLAYER_BODY = 6f;                           // the player's own feet, so monsters cannot be walked through
     private static final float ROAM_AGGRO = 125f;                           // they notice the player inside this distance
     private static final float ROAM_LEASH = 300f;                           // they give up the chase when the player gets this far
     /**
@@ -140,7 +143,7 @@ public class GameScreen implements Screen {
         float reach = 34f;       // how close it must be to hit the player
         float appear = 0f;       // appear effect: time passed
         float appearTime = 0f;   // appear effect: total time (0 = no effect)
-        SmallEnemyBrain brain;   // only roaming small creatures have one (it decides how they move)
+        SmallEnemyBrain brain;   // roaming creatures, and bosses while they patrol their room
         boolean warn = false;    // shows the "!" while a dasher winds up for its lunge
 
         Enemy(String type, float x, float y) {
@@ -297,7 +300,8 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
         public boolean hitEnemy(float x, float y) {
             for (Enemy e : enemies) {
                 if (e.dead || e.dying || e.isAppearing()) continue;
-                if (Math.hypot(e.x - x, e.y - y) < 20.0 + (e.boss ? 12.0 : 0.0)) {
+                if (Math.hypot(e.x - x, e.y - y) < 20.0 + (e.boss ? 12.0 : 0.0)
+                    && clearBetween(x, y, e.x, e.y)) {
                     damageEnemy(e, playerMatk);
                     return true;
                 }
@@ -553,7 +557,8 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
         if (s.equals("wall vertical")
             || s.equals("wall horizontal")
             || s.equals("walls details")
-            || s.equals("details wall/ doors")) {
+            || s.equals("details wall/ doors")
+            || s.equals("details")) {   // barrels, crates and other props, not the floor decals
             return true;
         }
         return inTutorialMap && (s.equals("wall design") || s.equals("wall design 2"));
@@ -671,7 +676,7 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
         tileAtlas = getTex("map/tiles.png");
         loadMap();
         beginLevel(tutorialBossDefeated ? 1 : 0);
-        if (level == WITH_BOSS_STAGE) spawnStageSmalls(level);
+        if (arrivesWithSmalls(level)) spawnStageSmalls(level);
     }
 
     public int getBaseMaxHp() {
@@ -746,6 +751,12 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
         boss.reach = BOSS_REACH[stage];
         boss.speed = BOSS_SPEED[stage];
         loadEnemyAnimations(boss);
+        // Pace the room until the player comes close, instead of standing still.
+        SmallEnemyBrain.Idle pace = stage == 1 ? SmallEnemyBrain.Idle.PATROL_V
+            : stage == 2 ? SmallEnemyBrain.Idle.WANDER
+            : SmallEnemyBrain.Idle.PATROL_H;
+        float room = stage == 2 ? 36f : stage == 3 ? 56f : 48f;
+        boss.brain = new SmallEnemyBrain(pace, SmallEnemyBrain.Chase.DIRECT, boss.x, boss.y, room, random.nextLong());
         if (withEffect) {
             boss.appearTime = 1.2f;
             AudioManager.getInstance().playEnemyAlert();
@@ -757,7 +768,7 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
     private void spawnSmall(int index) {
         int[] sp = SMALL_SPAWNS[index];
         smallSpawned[index] = true;
-        int[] safe = nearestWalkable(sp[0], sp[1], 7f);
+        int[] safe = nearestWalkable(sp[0], sp[1], SMALL_BODY, true);
         Enemy e = createSmall(SMALL_KEYS[sp[2]], safe[0] * TILE + 8f, safe[1] * TILE + 8f);
         e.appearTime = 0.5f;
         e.alerted = true;      // they go straight for the player
@@ -783,7 +794,7 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
     private void spawnRoamers() {
         if (inTutorialMap) return;   // the tutorial has no small creatures
         for (int[] r : ROAMERS) {
-            int[] safe = nearestWalkable(r[0], r[1], 7f);
+            int[] safe = nearestWalkable(r[0], r[1], SMALL_BODY, true);
             Enemy e = createSmall(SMALL_KEYS[r[2]], safe[0] * TILE + 8f, safe[1] * TILE + 8f);
             e.brain = new SmallEnemyBrain(SmallEnemyBrain.Idle.values()[r[3]], SmallEnemyBrain.Chase.values()[r[4]],
                 e.x, e.y, r[5], random.nextLong());
@@ -792,7 +803,12 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
         }
     }
 
-    /** Wakes up all small creatures that belong to a boss room at once (the Manananggal's three). */
+    /** Manananggal and Tikbalang bring the small creatures posted in their room. */
+    private static boolean arrivesWithSmalls(int stage) {
+        return stage == WITH_BOSS_STAGE || stage == TIKBALANG_STAGE;
+    }
+
+    /** Wakes up all small creatures that belong to a boss room at once. */
     private void spawnStageSmalls(int stage) {
         for (int i = 0; i < SMALL_SPAWNS.length; i++) {
             if (SMALL_SPAWNS[i][3] == stage && !smallSpawned[i]) spawnSmall(i);
@@ -829,6 +845,22 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
         }
     }
 
+    /**
+     * True when nothing solid sits between the two points. A closed door blocks the same way a wall does,
+     * so a sword, a fireball, or an enemy swing cannot reach through it.
+     */
+    private boolean clearBetween(float x0, float y0, float x1, float y1) {
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float dist = (float) Math.hypot(dx, dy);
+        int steps = Math.max(1, (int) Math.ceil(dist / 4f));
+        for (int i = 1; i < steps; i++) {
+            float t = i / (float) steps;
+            if (!isWalkablePoint(x0 + dx * t, y0 + dy * t)) return false;
+        }
+        return true;
+    }
+
     private boolean isWalkablePoint(float x, float y) {
         int px = (int) Math.floor(x);
         int py = (int) Math.floor(y);
@@ -850,11 +882,42 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
             && isWalkablePoint(x + r, y + r);
     }
 
+    /**
+     * Round feet for a small creature. The four corners of a square miss the side of a wall
+     * (the body walks into it) and those same corners are too wide for a narrow path.
+     */
+    private boolean canStandCircle(float x, float y, float r) {
+        if (!isWalkablePoint(x, y)) return false;
+        if (!isWalkablePoint(x - r, y) || !isWalkablePoint(x + r, y)
+            || !isWalkablePoint(x, y - r) || !isWalkablePoint(x, y + r)) return false;
+        float c = r * 0.72f;
+        return isWalkablePoint(x - c, y - c) && isWalkablePoint(x + c, y - c)
+            && isWalkablePoint(x - c, y + c) && isWalkablePoint(x + c, y + c);
+    }
+
+    private boolean feetClear(Enemy e, float x, float y) {
+        float r = e.boss ? 7f : SMALL_BODY;
+        return e.boss ? canStand(x, y, r) : canStandCircle(x, y, r);
+    }
+
+    /** True once the player has stepped into the gold-tinted boss room. Roaming holds until then. */
+    private boolean playerInHighlightedRoom() {
+        if (inTutorialMap) return true;
+        int[] area = AREAS[level];
+        float left = area[0] * TILE;
+        float top = area[1] * TILE;
+        return px >= left && py >= top && px < left + area[2] * TILE && py < top + area[3] * TILE;
+    }
+
     private int[] nearestWalkable(int tx, int ty) {
-        return nearestWalkable(tx, ty, 4.5f);
+        return nearestWalkable(tx, ty, 4.5f, false);
     }
 
     private int[] nearestWalkable(int tx, int ty, float radius) {
+        return nearestWalkable(tx, ty, radius, false);
+    }
+
+    private int[] nearestWalkable(int tx, int ty, float radius, boolean round) {
         int bestX = tx, bestY = ty;
         double best = Double.MAX_VALUE;
         int minX = Math.max(0, tx - 12);
@@ -865,7 +928,7 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
             for (int x = minX; x <= maxX; x++) {
                 float cx = x * TILE + 8f;
                 float cy = y * TILE + 8f;
-                if (canStand(cx, cy, radius)) {
+                if (round ? canStandCircle(cx, cy, radius) : canStand(cx, cy, radius)) {
                     double d = (x - tx) * (double) (x - tx) + (y - ty) * (double) (y - ty);
                     if (d < best) {
                         best = d;
@@ -1113,7 +1176,9 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
             playerAttackTime = 0.42f;
             AudioManager.getInstance().playSwordSwing();
             for (Enemy e : enemies) {
-                if (!e.dead && !e.dying && !e.isAppearing() && Math.hypot(e.x - px, e.y - py) < 57.0 + (e.boss ? 20.0 : 0.0)) {
+                if (!e.dead && !e.dying && !e.isAppearing()
+                    && Math.hypot(e.x - px, e.y - py) < 57.0 + (e.boss ? 20.0 : 0.0)
+                    && clearBetween(px, py, e.x, e.y)) {
                     damageEnemy(e, playerAtk);
                 }
             }
@@ -1182,7 +1247,7 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
         // small creatures wake up when the player comes near their spot (main dungeon only)
         if (!inTutorialMap) {
             for (int i = 0; i < SMALL_SPAWNS.length; i++) {
-                if (smallSpawned[i] || SMALL_SPAWNS[i][3] == WITH_BOSS_STAGE) continue; // those come with their boss
+                if (smallSpawned[i] || arrivesWithSmalls(SMALL_SPAWNS[i][3])) continue; // those come with their boss
                 float sx = SMALL_SPAWNS[i][0] * TILE + 8f;
                 float sy = SMALL_SPAWNS[i][1] * TILE + 8f;
                 if (Math.hypot(px - sx, py - sy) < SMALL_TRIGGER) spawnSmall(i);
@@ -1210,43 +1275,35 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
             }
 
             double dist = Math.hypot(px - e.x, py - e.y);
-            if (e.brain != null) {      // roaming small creature: it has its own way of moving
+            if (e.brain != null && !e.boss) {      // roaming small creature: it has its own way of moving
                 updateRoamer(e, dt, dist);
                 continue;
             }
-            if (!e.alerted && dist < (e.boss ? 215.0 : 190.0)) {
+            // A boss keeps pacing until the player is inside the gold room. Outside it, detection
+            // pulls them into the wall.
+            boolean engage = !e.boss || playerInHighlightedRoom();
+            if (!e.alerted && engage && dist < (e.boss ? 215.0 : 190.0)) {
                 e.alerted = true;
                 e.alertTime = 2.0f;
                 AudioManager.getInstance().playEnemyAlert();
             }
-            if (e.alerted && e.alertTime > 0f) {
+            if (e.alerted && engage && e.alertTime > 0f) {
                 e.alertTime = Math.max(0f, e.alertTime - dt);
                 e.action = "walk";
                 e.facingLeft = px < e.x;
-            } else if (e.alerted && dist < (e.boss ? 320.0 : 230.0)) {
+            } else if (e.alerted && engage && dist < (e.boss ? 320.0 : 230.0)) {
                 e.facingLeft = px < e.x;
                 double attackRange = e.reach;
-                if (dist > attackRange) {
+                if (dist > attackRange || !clearBetween(e.x, e.y, px, py)) {
                     e.action = "walk";
                     float vx = (px - e.x) / (float) dist;
                     float vy = (py - e.y) / (float) dist;
                     float step = enemySpeed * e.speed;
-                    float nx = e.x + vx * step;
-                    float ny = e.y + vy * step;
-                    if (canStand(nx, ny, 7f)) {
-                        // Full diagonal move is clear
-                        e.x = nx;
-                        e.y = ny;
-                    } else if (canStand(nx, e.y, 7f)) {
-                        // Wall-slide: horizontal only
-                        e.x = nx;
-                    } else if (canStand(e.x, ny, 7f)) {
-                        // Wall-slide: vertical only
-                        e.y = ny;
-                    }
+                    float body = e.boss ? 7f : SMALL_BODY;
+                    stepEnemy(e, vx * step, vy * step);
                     // Safety: if enemy somehow drifted into a non-walkable tile, nudge back
-                    if (!canStand(e.x, e.y, 6f)) {
-                        int[] safe = nearestWalkable((int)(e.x / TILE), (int)(e.y / TILE), 7f);
+                    if (!feetClear(e, e.x, e.y)) {
+                        int[] safe = nearestWalkable((int)(e.x / TILE), (int)(e.y / TILE), body, !e.boss);
                         e.x = safe[0] * TILE + 8f;
                         e.y = safe[1] * TILE + 8f;
                     }
@@ -1254,11 +1311,21 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
                     e.action = "attack";
                     hurtPlayer(e);
                 }
+            } else if (e.boss && e.brain != null) {
+                // Out of reach, or not yet noticed: walk the room. Coming back later starts the patrol again.
+                e.alerted = false;
+                e.alertTime = 0f;
+                e.action = "walk";
+                e.brain.idle(dt, e.x, e.y, bossPatrolSpeed(e));
+                moveRoamer(e);
+                if (e.brain.moveX < -0.01f) e.facingLeft = true;
+                else if (e.brain.moveX > 0.01f) e.facingLeft = false;
             } else {
                 e.action = "walk";
             }
         }
 
+        separateSmalls();
         settleDeaths();
 
         tickTutorial(dt, dx, dy, swung, cast, openedDoor);
@@ -1299,7 +1366,7 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
                 level++;
                 AudioManager.getInstance().playLevelUp();
                 spawnBoss(level, true);
-                if (level == WITH_BOSS_STAGE) spawnStageSmalls(level);
+                if (arrivesWithSmalls(level)) spawnStageSmalls(level);
                 stageBanner = 2.8f;
             } else {
                 gameWon = true;
@@ -1330,16 +1397,30 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
         tutorial.update(dt, dirX, dirY, attacked, castFire, inventory.isOpen(), doorOpened, story.nearGuide(px, py));
     }
 
-    /** The player's move for this frame. If a one-tile passage is just a few pixels to the side, it slides in. */
+    /** The player's move for this frame. Walls and monster feet both stop it; a narrow passage still pulls it in. */
     private void movePlayer(float mx, float my) {
         if (mx != 0f) {
-            if (canStand(px + mx, py)) px += mx;
-            else if (my == 0f) py += DoorwayAssist.slide(standCheck, px, py, mx, 0f);
+            if (playerClear(px + mx, py)) px += mx;
+            else if (my == 0f) py += DoorwayAssist.slide(this::playerClear, px, py, mx, 0f);
         }
         if (my != 0f) {
-            if (canStand(px, py + my)) py += my;
-            else if (mx == 0f) px += DoorwayAssist.slide(standCheck, px, py, 0f, my);
+            if (playerClear(px, py + my)) py += my;
+            else if (mx == 0f) px += DoorwayAssist.slide(this::playerClear, px, py, 0f, my);
         }
+    }
+
+    /** Walls, plus the small circle at each living monster's feet. A step already inside a body may leave it. */
+    private boolean playerClear(float x, float y) {
+        if (!canStand(x, y)) return false;
+        for (Enemy e : enemies) {
+            if (e.dead || e.dying || e.isAppearing()) continue;
+            float gap = bodyGap(e) + PLAYER_BODY;
+            float next = (float) Math.hypot(e.x - x, e.y - y);
+            if (next >= gap) continue;
+            float now = (float) Math.hypot(e.x - px, e.y - py);
+            if (next < now - 0.01f) return false;
+        }
+        return true;
     }
 
     /** An enemy that is close enough hits the player (once per attack cooldown). */
@@ -1362,7 +1443,15 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
     /** One frame of a roaming small creature: it patrols / wanders / circles until it notices you, then chases in its own style. */
     private void updateRoamer(Enemy e, float dt, double dist) {
         SmallEnemyBrain brain = e.brain;
-        if (!e.alerted && dist < ROAM_AGGRO) {
+        // Keep roaming while the player is still outside the gold room. Distance alone notices
+        // them through the wall, and the creature then walks into it.
+        if (!playerInHighlightedRoom()) {
+            if (e.alerted) {
+                e.alerted = false;
+                e.alertTime = 0f;
+                brain.calm();
+            }
+        } else if (!e.alerted && dist < ROAM_AGGRO) {
             e.alerted = true;
             e.alertTime = 0.5f;
             AudioManager.getInstance().playEnemyAlert();
@@ -1380,7 +1469,7 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
             e.facingLeft = px < e.x;
         } else if (e.alerted) {
             e.facingLeft = px < e.x;
-            if (dist > e.reach) {
+            if (dist > e.reach || !clearBetween(e.x, e.y, px, py)) {
                 e.action = "walk";
                 brain.chase(dt, e.x, e.y, px, py, (float) dist, speed);
                 e.warn = brain.isWindingUp();
@@ -1400,27 +1489,169 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
 
     /** Moves a roaming creature where its brain wants to go, sliding along walls like the other enemies do. */
     private void moveRoamer(Enemy e) {
+        float radius = e.boss ? 7f : SMALL_BODY;
         float mx = e.brain.moveX;
         float my = e.brain.moveY;
         if (mx == 0f && my == 0f) return;
         float ox = e.x;
         float oy = e.y;
-        float nx = e.x + mx;
-        float ny = e.y + my;
-        if (canStand(nx, ny, 7f)) {
-            e.x = nx;
-            e.y = ny;
-        } else if (canStand(nx, e.y, 7f)) {
-            e.x = nx;
-        } else if (canStand(e.x, ny, 7f)) {
-            e.y = ny;
-        }
-        if (e.x == ox && e.y == oy) e.brain.blocked();   // a wall: turn around / pick another way
-        if (!canStand(e.x, e.y, 6f)) {                   // safety: never stay inside a wall
-            int[] safe = nearestWalkable((int) (e.x / TILE), (int) (e.y / TILE), 7f);
+        stepEnemy(e, mx, my);
+        if (e.x == ox && e.y == oy) e.brain.blocked();
+        if (!feetClear(e, e.x, e.y)) {               // safety: never stay inside a wall
+            int[] safe = nearestWalkable((int) (e.x / TILE), (int) (e.y / TILE), radius, !e.boss);
             e.x = safe[0] * TILE + 8f;
             e.y = safe[1] * TILE + 8f;
         }
+    }
+
+    /**
+     * One step for a chasing creature. It slides along walls and along the player's feet.
+     * When a friend is in the way, it steps sideways instead of packing into the same spot.
+     */
+    private void stepEnemy(Enemy e, float mx, float my) {
+        if (mx == 0f && my == 0f) return;
+        if (tryStep(e, mx, my) || tryStep(e, mx, 0f) || tryStep(e, 0f, my)) return;
+        // A wall with nobody in the way: the caller turns the creature around. A friend: step aside.
+        if (!crowded(e, e.x, e.y) && !crowded(e, e.x + mx, e.y + my)) return;
+        float len = (float) Math.hypot(mx, my);
+        if (len < 0.01f) return;
+        float side = Math.max(3f, len);
+        float sx = -my / len * side;
+        float sy = mx / len * side;
+        float sign = sidestepSign(e, sx, sy);
+        if (!nudgeEnemy(e, sx * sign, sy * sign)) nudgeEnemy(e, -sx * sign, -sy * sign);
+    }
+
+    /** True when (x, y) is walkable and not deeper inside the player's feet. */
+    private boolean clearOfPlayer(Enemy e, float x, float y) {
+        float gap = bodyGap(e) + PLAYER_BODY;
+        float next = (float) Math.hypot(x - px, y - py);
+        if (next >= gap) return true;
+        float now = (float) Math.hypot(e.x - px, e.y - py);
+        return next >= now - 0.01f;
+    }
+
+    private boolean tryStep(Enemy e, float mx, float my) {
+        if (mx == 0f && my == 0f) return false;
+        float nx = e.x + mx;
+        float ny = e.y + my;
+        if (!feetClear(e, nx, ny) || !clearOfPlayer(e, nx, ny) || crowded(e, nx, ny)) return false;
+        e.x = nx;
+        e.y = ny;
+        return true;
+    }
+
+    /** Another living creature is closer than the feet gap at (x, y). */
+    private boolean crowded(Enemy self, float x, float y) {
+        for (Enemy o : enemies) {
+            if (o == self || o.dead || o.dying || o.isAppearing()) continue;
+            if (Math.hypot(o.x - x, o.y - y) < keepApart(self, o) - 0.5f) return true;
+        }
+        return false;
+    }
+
+    /** +1 when (sx, sy) points away from the nearest other creature. */
+    private float sidestepSign(Enemy e, float sx, float sy) {
+        Enemy near = null;
+        float best = Float.MAX_VALUE;
+        for (Enemy o : enemies) {
+            if (o == e || o.dead || o.dying || o.isAppearing()) continue;
+            float d = (float) Math.hypot(o.x - e.x, o.y - e.y);
+            if (d < best) {
+                best = d;
+                near = o;
+            }
+        }
+        if (near == null) return 1f;
+        float dot = (e.x - near.x) * sx + (e.y - near.y) * sy;
+        return dot >= 0f ? 1f : -1f;
+    }
+
+    /**
+     * Pixels per second handed to the patrol brain. That brain already walks at half the
+     * given speed. Kapre and Tikbalang are so tall that the half pace looks like slow motion,
+     * so their patrol matches the speed they use when they chase.
+     */
+    private float bossPatrolSpeed(Enemy e) {
+        float stride = 0.72f * 60f * e.speed;
+        if ("kapre".equals(e.type) || "tikbalang".equals(e.type)) return stride * 2f;
+        return stride;
+    }
+
+    /**
+     * How far apart two enemies' feet must stay. The sprite is drawn above this point
+     * (the bottom of the frame sits 7px below e.y, and the head is nearly a full sprite
+     * higher). A gap as tall as the sprite makes the one in front bump the other with
+     * its head. This gap is only the body at the feet.
+     */
+    private float keepApart(Enemy a, Enemy b) {
+        return bodyGap(a) + bodyGap(b);
+    }
+
+    /** Half of the body width used when two creatures yield to each other. Wall collision stays narrower. */
+    private float bodyGap(Enemy e) {
+        if (!e.boss) return 9f;
+        return Math.max(12f, e.size * 0.18f);
+    }
+
+    /** Keeps creatures from standing on top of each other. A giant yields only a little; the smaller one steps aside. */
+    private void separateSmalls() {
+        for (int i = 0; i < enemies.size(); i++) {
+            Enemy a = enemies.get(i);
+            if (a.dead || a.dying || a.isAppearing()) continue;
+            for (int j = i + 1; j < enemies.size(); j++) {
+                Enemy b = enemies.get(j);
+                if (b.dead || b.dying || b.isAppearing()) continue;
+                float dx = a.x - b.x;
+                float dy = a.y - b.y;
+                float dist = (float) Math.hypot(dx, dy);
+                float gap = keepApart(a, b);
+                if (dist >= gap) continue;
+                if (dist < 0.01f) {
+                    dx = 1f;
+                    dy = 0f;
+                    dist = 1f;
+                }
+                float overlap = gap - dist;
+                float aShare = (!a.boss && b.boss) ? 0.9f : (a.boss && !b.boss) ? 0.1f : 0.5f;
+                float bShare = 1f - aShare;
+                float ux = dx / dist;
+                float uy = dy / dist;
+                float ax = ux * overlap * aShare;
+                float ay = uy * overlap * aShare;
+                float bx = ux * overlap * bShare;
+                float by = uy * overlap * bShare;
+                boolean aMoved = nudgeEnemy(a, ax, ay);
+                boolean bMoved = nudgeEnemy(b, -bx, -by);
+                if (!aMoved && bMoved) nudgeEnemy(b, -ax, -ay);
+                else if (aMoved && !bMoved) nudgeEnemy(a, bx, by);
+                else if (!aMoved && !bMoved) {
+                    // The wall ate the push. The one farther from the player steps aside.
+                    Enemy back = fartherFromPlayer(a, b);
+                    float step = Math.max(3f, gap * 0.5f);
+                    float sx = -uy * step;
+                    float sy = ux * step;
+                    if (!nudgeEnemy(back, sx, sy)) nudgeEnemy(back, -sx, -sy);
+                }
+            }
+        }
+    }
+
+    private Enemy fartherFromPlayer(Enemy a, Enemy b) {
+        float da = (float) Math.hypot(a.x - px, a.y - py);
+        float db = (float) Math.hypot(b.x - px, b.y - py);
+        return da >= db ? a : b;
+    }
+
+    /** Slides one enemy by (dx, dy) when the landing spot is still walkable and not inside the player. */
+    private boolean nudgeEnemy(Enemy e, float dx, float dy) {
+        if (dx == 0f && dy == 0f) return true;
+        float nx = e.x + dx;
+        float ny = e.y + dy;
+        if (!feetClear(e, nx, ny) || !clearOfPlayer(e, nx, ny)) return false;
+        e.x = nx;
+        e.y = ny;
+        return true;
     }
 
     /** XP and pesos for defeating this enemy: small creatures 20, Tiyanak 50, Manananggal 70, Tikbalang 100, Kapre 120. */
@@ -1597,7 +1828,7 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
             lowHpSfxCooldown = 0f;
             tutorialBossDefeated = false;
             beginLevel(0);
-            if (!inTutorialMap && level == WITH_BOSS_STAGE) spawnStageSmalls(level);
+            if (!inTutorialMap && arrivesWithSmalls(level)) spawnStageSmalls(level);
         }
         if (DungeonBound.consumeTutorialReplay()) {
             story.replayTutorial();
@@ -1641,6 +1872,8 @@ private int pesos = START_PESOS;            // money, shown as the peso sign in 
             }
         }
 
+        // The one lower on the screen (larger y) is in front, so it paints over the one behind.
+        enemies.sort((a, b) -> Float.compare(a.y, b.y));
         for (Enemy e : enemies) {
             if (e.dead) continue;
             boolean flip = e.facingLeft;
